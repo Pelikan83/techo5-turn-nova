@@ -56,8 +56,15 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w" 
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64        go build -trimpath -ldflags "-s -w" -o techo5-turn-nova-arm64 .
 ```
 
-The frames come from a 2D canvas visualisation (`index.html`, drawn in a browser and captured phase
-by phase). They are rendered by code of the author's own; nothing is taken from anyone else.
+The frames come from a 2D canvas visualisation (`renderer/index.html`, drawn in a browser and
+captured phase by phase). They are the author's own — no picture, no frame and no code of another
+add-on went into them.
+
+## Credits
+
+The Go side — the add-on API handshake, the settings, the frames sent once and the pack — follows
+[techo5-turn-faces by Wadim-dev](https://github.com/Wadim-dev/techo5-turn-faces) (MIT). Its license
+and this add-on's debt to it are in [NOTICE](NOTICE).
 
 ## License
 
