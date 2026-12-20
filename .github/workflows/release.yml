@@ -6,6 +6,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -27,6 +29,12 @@ jobs:
         run: |
           sha256sum techo5-turn-nova-arm techo5-turn-nova-arm64 addon.json > SHA256SUMS
           cat SHA256SUMS
+      - name: Attest the build's provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            techo5-turn-nova-arm
+            techo5-turn-nova-arm64
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

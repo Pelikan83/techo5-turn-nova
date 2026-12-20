@@ -1,6 +1,6 @@
 {
   "id": "techo5-turn-nova",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "command": ["techo5-turn-nova"],
   "ports": [],
   "root": false,
