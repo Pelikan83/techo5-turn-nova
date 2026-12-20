@@ -1,0 +1,18 @@
+{
+  "id": "techo5-turn-nova",
+  "version": "0.1.0",
+  "command": ["techo5-turn-nova"],
+  "ports": [],
+  "root": false,
+  "memory_mb": 16,
+  "api": 1,
+  "capabilities": ["turn.style", "settings"],
+  "settings": {
+    "fields": [
+      {"key": "over", "label": "Drawn over", "type": "select", "options": ["Rainbow", "Cue and captions", "Cue light", "The page alone", "A page of its own"]},
+      {"key": "place", "label": "Place", "type": "select", "options": ["Above the words", "Beside the words"]},
+      {"key": "shade", "label": "Shade behind the ring (percent)", "type": "number", "min": 0, "max": 100, "step": 10},
+      {"key": "speed", "label": "Speed", "type": "select", "options": ["Slow", "Normal", "Fast"]}
+    ]
+  }
+}

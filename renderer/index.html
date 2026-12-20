@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Voice Assistant Visuals</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { width: 100%; height: 100%; background: #04060d; overflow: hidden; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #label {
+    position: fixed; left: 0; right: 0; bottom: 11%; text-align: center;
+    font-weight: 300; letter-spacing: .38em; text-transform: uppercase;
+    font-size: clamp(12px, 2.2vmin, 26px); color: #fff; opacity: .85;
+    text-shadow: 0 0 12px var(--glow, #4cf), 0 0 34px var(--glow, #4cf);
+    transition: opacity .4s; pointer-events: none; user-select: none;
+  }
+  #label.center { bottom: auto; top: 50%; transform: translateY(-50%); font-size: clamp(16px, 4vmin, 44px); }
+  #label.off { display: none; }
+  #ui {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; max-width: 96vw;
+    padding: 10px 12px; border-radius: 18px;
+    background: rgba(12,16,30,.62); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255,255,255,.08);
+    transition: opacity .5s; z-index: 5;
+  }
+  #ui.hide { opacity: 0; pointer-events: none; }
+  #ui .grp { display: flex; gap: 6px; }
+  #ui .sep { width: 1px; background: rgba(255,255,255,.12); }
+  #ui button {
+    appearance: none; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.04);
+    color: #cfe3ff; padding: 8px 14px; border-radius: 12px; font-size: 13px; cursor: pointer;
+    transition: all .2s;
+  }
+  #ui button:hover { background: rgba(255,255,255,.1); }
+  #ui button.on { color: #fff; border-color: var(--glow, #4cf); box-shadow: 0 0 14px -2px var(--glow, #4cf), inset 0 0 10px -4px var(--glow, #4cf); }
+  body.kiosk #ui { display: none; }
+  body.kiosk { cursor: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="label"></div>
+<div id="ui">
+  <div class="grp" id="themes"></div>
+  <div class="sep"></div>
+  <div class="grp" id="states"></div>
+  <div class="sep"></div>
+  <div class="grp"><button id="auto">Auto-Demo</button><button id="fs">Vollbild</button></div>
+</div>
+
+<script>
+/* =====================================================================
+   VOICE ASSISTANT VISUALS  –  single file, no dependencies
+   Themes : orb | edge | ring | wave | nova
+   States : idle | listening | thinking | speaking
+
+   STEUERUNG (alles optional)
+   URL-Parameter:
+     ?theme=orb|edge|ring|wave|nova   ?state=idle|listening|thinking|speaking
+     ?kiosk=1   UI + Mauszeiger ausblenden (fuer das Geraet)
+     ?auto=0|1  Demo-Schleife (Standard: an, wenn kein ?state gesetzt ist)
+     ?label=0   Statustext ausblenden
+     ?mic=1     echtes Mikrofon-Level fuer die Animation (Zuhoeren)
+     ?q=low     weniger Glow-Aufwand fuer schwache Hardware
+     ?ws=ws://HOST:PORT   WebSocket, erwartet JSON {"state":"thinking","level":0.4,"theme":"orb"}
+     ?poll=http://HOST/status.json   Abfrage alle 400 ms, gleiches JSON-Format
+   JavaScript:  setState('listening')  setLevel(0..1)  setTheme('edge')
+   postMessage: window.postMessage({state:'speaking', level:0.6}, '*')
+   Tasten: 1-5 Theme, I/L/T/S Zustand, Leertaste Zyklus, F Vollbild, H UI aus
+   ===================================================================== */
+(() => {
+const $ = id => document.getElementById(id);
+const qs = new URLSearchParams(location.search);
+const cv = $('c'), ctx = cv.getContext('2d');
+const labelEl = $('label'), ui = $('ui');
+
+const STATES = {
+  idle:      { h1: 214, h2: 238, label: 'Bereit',           glow: '#5b8cff' },
+  listening: { h1: 188, h2: 258, label: 'Ich höre zu',      glow: '#22d3ff' },
+  thinking:  { h1: 284, h2: 328, label: 'Ich denke nach',   glow: '#b45cff' },
+  speaking:  { h1: 154, h2:  44, label: 'Ich spreche',      glow: '#3dffb0' },
+};
+const THEMES = { orb: 'Orb', edge: 'Rand-Glow', ring: 'Ring', wave: 'Wellen', nova: 'Nova-Ring' };
+const ORDER = ['idle', 'listening', 'thinking', 'speaking'];
+
+let theme = THEMES[qs.get('theme')] ? qs.get('theme') : 'nova';
+let state = STATES[qs.get('state')] ? qs.get('state') : 'idle';
+let auto = qs.has('auto') ? qs.get('auto') !== '0' : !qs.has('state');
+const lowQ = qs.get('q') === 'low';
+if (qs.get('kiosk') === '1') document.body.classList.add('kiosk');
+if (qs.get('label') === '0') labelEl.classList.add('off');
+
+/* ---------- Zustandsgewichte & Pegel ---------- */
+const w = { idle: 1, listening: 0, thinking: 0, speaking: 0 };
+let h1 = 214, h2 = 238, lvl = 0, extLevel = null, extLevelAt = 0, micLevel = 0;
+let dtG = 0.016, W = 0, H = 0, cx = 0, cy = 0, u = 1, t = 0;
+
+function setState(s) { if (!STATES[s]) return; state = s; refreshUI(); }
+function setTheme(n) { if (!THEMES[n]) return; theme = n; refreshUI(); }
+function setLevel(v) { extLevel = Math.max(0, Math.min(1, +v || 0)); extLevelAt = performance.now(); }
+window.setState = setState; window.setTheme = setTheme; window.setLevel = setLevel;
+window.addEventListener('message', e => { const d = e.data || {}; apply(d); });
+function apply(d) {
+  if (typeof d !== 'object' || !d) return;
+  if (d.theme) setTheme(d.theme);
+  if (d.state) { auto = false; setState(d.state); refreshUI(); }
+  if (d.level !== undefined) setLevel(d.level);
+}
+if (qs.get('ws')) {
+  const connect = () => {
+    try {
+      const s = new WebSocket(qs.get('ws'));
+      s.onmessage = m => { try { apply(JSON.parse(m.data)); } catch (_) {} };
+      s.onclose = () => setTimeout(connect, 2000);
+    } catch (_) { setTimeout(connect, 3000); }
+  };
+  connect();
+}
+if (qs.get('poll')) {
+  setInterval(() => fetch(qs.get('poll'), { cache: 'no-store' }).then(r => r.json()).then(apply).catch(() => {}), 400);
+}
+if (qs.get('mic') === '1') {
+  navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const an = ac.createAnalyser(); an.fftSize = 512;
+    ac.createMediaStreamSource(stream).connect(an);
+    const buf = new Uint8Array(an.fftSize);
+    const tick = () => {
+      an.getByteTimeDomainData(buf);
+      let s = 0; for (const v of buf) { const x = (v - 128) / 128; s += x * x; }
+      micLevel = Math.min(1, Math.sqrt(s / buf.length) * 5);
+      requestAnimationFrame(tick);
+    };
+    tick();
+  }).catch(() => {});
+}
+
+/* ---------- UI ---------- */
+const themesEl = $('themes'), statesEl = $('states');
+Object.entries(THEMES).forEach(([k, v], i) => {
+  const b = document.createElement('button'); b.textContent = v; b.dataset.k = k; b.title = 'Taste ' + (i + 1);
+  b.onclick = () => setTheme(k); themesEl.appendChild(b);
+});
+ORDER.forEach(k => {
+  const b = document.createElement('button'); b.textContent = STATES[k].label; b.dataset.k = k;
+  b.onclick = () => { auto = false; setState(k); }; statesEl.appendChild(b);
+});
+$('auto').onclick = () => { auto = !auto; refreshUI(); };
+$('fs').onclick = () => toggleFS();
+function toggleFS() { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.(); }
+function refreshUI() {
+  themesEl.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === theme));
+  statesEl.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === state));
+  $('auto').classList.toggle('on', auto);
+  labelEl.classList.toggle('center', theme === 'edge');
+}
+let hideTimer;
+const poke = () => { ui.classList.remove('hide'); clearTimeout(hideTimer); hideTimer = setTimeout(() => ui.classList.add('hide'), 3500); };
+['pointermove', 'pointerdown', 'keydown'].forEach(e => addEventListener(e, poke)); poke();
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if ('12345'.includes(k) && k) setTheme(Object.keys(THEMES)[+k - 1]);
+  else if (k === 'i') { auto = false; setState('idle'); }
+  else if (k === 'l') { auto = false; setState('listening'); }
+  else if (k === 't') { auto = false; setState('thinking'); }
+  else if (k === 's') { auto = false; setState('speaking'); }
+  else if (k === ' ') { auto = false; setState(ORDER[(ORDER.indexOf(state) + 1) % 4]); e.preventDefault(); }
+  else if (k === 'f') toggleFS();
+  else if (k === 'h') ui.classList.add('hide');
+});
+
+/* ---------- Resize ---------- */
+function resize() {
+  const dpr = lowQ ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+  W = cv.width = Math.round(innerWidth * dpr); H = cv.height = Math.round(innerHeight * dpr);
+  cx = W / 2; cy = H / 2; u = Math.min(W, H) / 800;
+}
+addEventListener('resize', resize); resize();
+
+/* ---------- Hilfsfunktionen ---------- */
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const hsl = (h, a = 1, l = 60, s = 100) => `hsla(${h},${s}%,${l}%,${a})`;
+const c1 = (a, l, sh = 0) => hsl(h1 + sh, a, l);
+const c2 = (a, l, sh = 0) => hsl(h2 + sh, a, l);
+const SB = x => (lowQ ? x * 0.5 : x) * u;
+function glow(color, blur) { ctx.shadowColor = color; ctx.shadowBlur = SB(blur); }
+function noGlow() { ctx.shadowBlur = 0; ctx.shadowColor = 'transparent'; }
+
+/* Synthetischer Sprachpegel, wenn kein echtes Signal vorhanden ist */
+function synthLevel(tt) {
+  const gate = clamp01((Math.sin(tt * 0.9) + 0.35) * 2);
+  const L = (0.18 + 0.55 * Math.abs(Math.sin(tt * 3.1) * Math.sin(tt * 1.7 + 1) + Math.sin(tt * 7.3) * 0.3)) * (0.4 + 0.6 * gate);
+  const S = 0.2 + 0.7 * Math.abs(Math.sin(tt * 8.5) * Math.sin(tt * 2.3 + 1)) * (0.6 + 0.4 * Math.sin(tt * 0.7));
+  const T = 0.1 + 0.04 * Math.sin(tt * 2.1);
+  const I = 0.04 + 0.02 * Math.sin(tt * 1.2);
+  return w.listening * L + w.speaking * S + w.thinking * T + w.idle * I;
+}
+
+/* =====================================================================
+   THEME 1 – ORB  (organische, glühende Kugel)
+   ===================================================================== */
+function blob(r, ph, d, wob) {
+  ctx.beginPath();
+  const N = 140;
+  for (let i = 0; i <= N; i++) {
+    const a = i / N * Math.PI * 2;
+    const n = Math.sin(a * 3 + t * 1.3 * wob + ph) * 0.5 + Math.sin(a * 5 - t * 1.9 * wob + ph * 2) * 0.3 + Math.sin(a * 2 + t * 0.7 + ph) * 0.4;
+    const rad = r * (1 + d * n);
+    const x = cx + Math.cos(a) * rad, y = cy + Math.sin(a) * rad;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.closePath();
+}
+function drawOrb() {
+  const R = Math.min(W, H) * 0.17, act = w.listening + w.speaking;
+  const r = R * (1 + 0.04 * Math.sin(t * 1.6) + 0.26 * lvl * act + 0.05 * w.thinking * Math.sin(t * 4.5));
+  const d = 0.03 + 0.14 * lvl + 0.05 * w.thinking, wob = 1 + w.thinking * 1.2 + w.speaking * 0.6;
+  ctx.globalCompositeOperation = 'lighter';
+  // großer Bloom
+  let g = ctx.createRadialGradient(cx, cy, r * 0.3, cx, cy, r * 3.4);
+  g.addColorStop(0, c1(0.38 + 0.3 * lvl, 55)); g.addColorStop(0.4, c2(0.12 + 0.1 * lvl, 50)); g.addColorStop(1, c2(0, 40));
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // Wellen: zuhören = nach innen, sprechen = nach außen
+  for (let k = 0; k < 3; k++) {
+    const p = (t * 0.45 + k / 3) % 1;
+    if (w.listening > .01) { ctx.strokeStyle = c1(w.listening * (p) * 0.5, 65); ctx.lineWidth = 2 * u; ctx.beginPath(); ctx.arc(cx, cy, r * (2.6 - 1.55 * p), 0, 7); ctx.stroke(); }
+    if (w.speaking > .01)  { ctx.strokeStyle = c1(w.speaking * (1 - p) * 0.5, 65); ctx.lineWidth = 2 * u; ctx.beginPath(); ctx.arc(cx, cy, r * (1.05 + 1.5 * p), 0, 7); ctx.stroke(); }
+  }
+  // Körper
+  blob(r, 0, d, wob);
+  const f = ctx.createRadialGradient(cx - r * .35, cy - r * .4, r * .05, cx, cy, r * 1.1);
+  f.addColorStop(0, c1(0.95, 82)); f.addColorStop(0.45, c1(0.75, 55)); f.addColorStop(1, c2(0.75, 38));
+  ctx.fillStyle = f; ctx.fill();
+  glow(c1(1, 60), 55); ctx.strokeStyle = c1(0.95, 82); ctx.lineWidth = 3 * u; ctx.stroke();
+  // Echo-Konturen
+  for (let k = 1; k <= 2; k++) {
+    blob(r * (1 + k * 0.07), k * 1.7, d * (1 + k * 0.4), wob * (1 + k * .2));
+    glow(c2(1, 60), 30); ctx.strokeStyle = (k === 1 ? c2 : c1)(0.55 - k * 0.12, 70, k * 18); ctx.lineWidth = 2 * u; ctx.stroke();
+  }
+  noGlow();
+  // Denken: Umlaufbahnen
+  if (w.thinking > .01) {
+    for (let i = 0; i < 4; i++) {
+      const rot = i * 0.9 + t * 0.15, rx = r * (1.55 + i * 0.22), ry = r * (0.45 + i * 0.1);
+      ctx.save(); ctx.translate(cx, cy); ctx.rotate(rot);
+      ctx.strokeStyle = c2(0.12 * w.thinking, 70); ctx.lineWidth = 1.2 * u; ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, 7); ctx.stroke();
+      for (let tr = 0; tr < 14; tr++) {
+        const a = t * (1.6 + i * 0.5) * (i % 2 ? -1 : 1) + i * 2 - tr * 0.07;
+        const x = Math.cos(a) * rx, y = Math.sin(a) * ry, s = (1 - tr / 14);
+        ctx.fillStyle = c1(0.9 * s * w.thinking, 85, i * 15); glow(c1(1, 60), 24);
+        ctx.beginPath(); ctx.arc(x, y, (5 - tr * 0.25) * u * (tr ? 1 : 1.3), 0, 7); ctx.fill();
+      }
+      ctx.restore();
+    }
+    noGlow();
+  }
+}
+
+/* =====================================================================
+   THEME 2 – EDGE  (leuchtender Bildschirmrand, Siri/Gemini-Stil)
+   ===================================================================== */
+function rr(x, y, ww, hh, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y);
+  ctx.arcTo(x + ww, y, x + ww, y + hh, r); ctx.arcTo(x + ww, y + hh, x, y + hh, r);
+  ctx.arcTo(x, y + hh, x, y, r); ctx.arcTo(x, y, x + ww, y, r); ctx.closePath();
+}
+function drawEdge() {
+  const inset = 14 * u, rad = 52 * u, ww = W - inset * 2, hh = H - inset * 2;
+  const power = 0.3 + 0.7 * (1 - w.idle) , spd = 0.35 + 0.9 * w.thinking + 0.35 * w.speaking + 0.25 * w.listening;
+  const ang = t * spd;
+  ctx.globalCompositeOperation = 'lighter';
+  let st;
+  if (ctx.createConicGradient) {
+    st = ctx.createConicGradient(ang, cx, cy);
+    st.addColorStop(0, c1(1, 62)); st.addColorStop(.25, c2(1, 62)); st.addColorStop(.5, c1(1, 62, 45)); st.addColorStop(.75, c2(1, 60, -35)); st.addColorStop(1, c1(1, 62));
+  } else { st = c1(1, 62); }
+  ctx.lineJoin = 'round';
+  // innerer Bloom
+  const passes = [[110, .05], [64, .08], [30, .14]];
+  for (const [wd, a] of passes) {
+    rr(inset, inset, ww, hh, rad);
+    ctx.strokeStyle = st; ctx.lineWidth = wd * u * (0.55 + lvl * 0.9); ctx.globalAlpha = a * power * (0.6 + lvl); ctx.stroke();
+  }
+  // Kern-Linie
+  rr(inset, inset, ww, hh, rad);
+  glow(c1(1, 60), 36 + 40 * lvl);
+  ctx.strokeStyle = st; ctx.lineWidth = (3.5 + 7 * lvl) * u; ctx.globalAlpha = 0.45 + 0.55 * clamp01(lvl * 1.4 + w.thinking * 0.5) * power + 0.15 * (1 - power);
+  ctx.stroke(); ctx.globalAlpha = 1; noGlow();
+  // Denken: Komet läuft um den Rand
+  if (w.thinking > .01) {
+    const per = 2 * (ww + hh) - (8 - 2 * Math.PI) * rad;
+    for (let k = 0; k < 2; k++) {
+      rr(inset, inset, ww, hh, rad);
+      ctx.setLineDash([per * 0.13, per]); ctx.lineDashOffset = -((t * 0.28 + k * 0.5) % 1) * per;
+      glow(c1(1, 70), 50); ctx.strokeStyle = c1(1, 88); ctx.lineWidth = 7 * u; ctx.globalAlpha = w.thinking; ctx.stroke();
+    }
+    ctx.setLineDash([]); ctx.globalAlpha = 1; noGlow();
+  }
+  // Wellen: hören = von innen zum Rand, sprechen = vom Rand nach innen
+  for (let k = 0; k < 3; k++) {
+    const p = (t * 0.55 + k / 3) % 1;
+    const wl = w.listening * p * .35, ws = w.speaking * (1 - p) * .35;
+    const a = wl + ws; if (a < .01) continue;
+    const off = (w.listening > w.speaking ? (1 - p) : p) * 90 * u;
+    rr(inset + off, inset + off, ww - off * 2, hh - off * 2, Math.max(8, rad - off * .6));
+    ctx.strokeStyle = c1(a, 65, 10); ctx.lineWidth = 2 * u; ctx.stroke();
+  }
+}
+
+/* =====================================================================
+   THEME 3 – RING  (radiales Spektrum + rotierende Denk-Bögen)
+   ===================================================================== */
+function drawRing() {
+  const R0 = Math.min(W, H) * 0.2, N = 120, act = w.listening + w.speaking, th = w.thinking;
+  ctx.globalCompositeOperation = 'lighter';
+  let g = ctx.createRadialGradient(cx, cy, R0 * .2, cx, cy, R0 * 2.6);
+  g.addColorStop(0, c1(0.22 + 0.25 * lvl, 50)); g.addColorStop(.5, c2(0.07, 45)); g.addColorStop(1, c2(0, 40));
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  const rot = t * (0.08 + 0.25 * th) - Math.PI / 2;
+  const breathe = 1 + 0.025 * Math.sin(t * 1.5);
+  // Balken
+  ctx.lineCap = 'round';
+  for (let i = 0; i < N; i++) {
+    const a = i / N * Math.PI * 2 + rot;
+    const m = 0.5 + 0.5 * Math.sin(i * 0.47 + t * 3.3) * Math.cos(i * 0.19 - t * 2.2);
+    const env = 0.35 + 0.65 * Math.abs(Math.sin(i / N * Math.PI * 3 + t * 0.6));
+    const len = (5 + (act * lvl * m * env + (1 - act) * 0.05) * R0 * 1.0) * (1 - 0.75 * th) * u / u;
+    const r0 = R0 * breathe, r1 = r0 + len + 2 * u;
+    ctx.strokeStyle = hsl(h1 + (i / N) * (h2 - h1), 0.95, 62);
+    ctx.lineWidth = Math.max(2, (Math.PI * 2 * R0 / N) * 0.46);
+    glow(hsl(h1 + (i / N) * (h2 - h1), 1, 60), 16);
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); ctx.stroke();
+  }
+  // Leuchtender Ring
+  glow(c1(1, 62), 34); ctx.strokeStyle = c1(0.9, 72); ctx.lineWidth = 2.6 * u;
+  ctx.beginPath(); ctx.arc(cx, cy, R0 * breathe * 0.93, 0, 7); ctx.stroke();
+  ctx.strokeStyle = c2(0.35, 70); ctx.lineWidth = 1.2 * u; ctx.beginPath(); ctx.arc(cx, cy, R0 * 0.8 * (1 + 0.03 * lvl), 0, 7); ctx.stroke();
+  // Denk-Bögen
+  if (th > .01) {
+    for (let i = 0; i < 3; i++) {
+      const rr_ = R0 * (0.62 + i * 0.2) * breathe, dir = i % 2 ? -1 : 1;
+      const a0 = t * (1.2 + i * 0.6) * dir + i * 2, len = 0.9 + 0.7 * Math.sin(t * 1.4 + i * 1.3);
+      glow(c1(1, 65, i * 20), 30); ctx.strokeStyle = c1(th * 0.95, 78, i * 20); ctx.lineWidth = (4 - i * 0.6) * u;
+      ctx.beginPath(); ctx.arc(cx, cy, rr_, a0, a0 + len); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy, rr_, a0 + Math.PI, a0 + Math.PI + len * .5); ctx.stroke();
+    }
+  }
+  noGlow(); ctx.lineCap = 'butt';
+  // Kern
+  const cg = ctx.createRadialGradient(cx, cy, 0, cx, cy, R0 * 0.35);
+  cg.addColorStop(0, c1(0.35 + 0.5 * lvl, 85)); cg.addColorStop(1, c1(0, 60));
+  ctx.fillStyle = cg; ctx.beginPath(); ctx.arc(cx, cy, R0 * 0.35, 0, 7); ctx.fill();
+}
+
+/* =====================================================================
+   THEME 4 – WAVE  (überlagerte, leuchtende Wellen)
+   ===================================================================== */
+function drawWave() {
+  const act = w.listening + w.speaking, th = w.thinking;
+  const amp = H * (0.02 + 0.2 * lvl * act + 0.02 * th), left = W * 0.06, span = W * 0.88, steps = 160;
+  ctx.globalCompositeOperation = 'lighter'; ctx.lineJoin = 'round';
+  // Horizont-Bloom
+  const bg = ctx.createLinearGradient(0, cy - H * .25, 0, cy + H * .25);
+  bg.addColorStop(0, c1(0, 50)); bg.addColorStop(.5, c1(0.10 + 0.14 * lvl, 50)); bg.addColorStop(1, c1(0, 50));
+  ctx.fillStyle = bg; ctx.fillRect(0, cy - H * .25, W, H * .5);
+  const layers = 6;
+  for (let k = 0; k < layers; k++) {
+    const f = 1 + k * 0.35, ph = k * 1.1, sp = (0.9 + k * 0.25) * (1 + 0.8 * w.speaking), hue = h1 + (k / (layers - 1)) * (h2 - h1);
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const x01 = i / steps, x = left + x01 * span;
+      const env = Math.pow(Math.sin(x01 * Math.PI), 2);
+      let y = Math.sin(x01 * Math.PI * 2 * f * 1.5 + t * sp + ph) * amp * env * (1 - k * 0.1);
+      y += Math.sin(x01 * Math.PI * 5 - t * sp * 1.3 + ph) * amp * 0.25 * env;
+      if (th > .01) { // Puls läuft durch die Linie
+        const pc = ((t * 0.45 + k * 0.05) % 1.4) - 0.2, dd = x01 - pc;
+        y += Math.exp(-dd * dd * 220) * H * 0.12 * th * Math.sin(x01 * 40 - t * 8) * (k === 0 ? 1 : 0.5);
+      }
+      i ? ctx.lineTo(x, cy + y) : ctx.moveTo(x, cy + y);
+    }
+    glow(hsl(hue, 1, 60), 26);
+    ctx.strokeStyle = hsl(hue, (k === 0 ? 0.95 : 0.55) * (0.35 + 0.65 * (1 - w.idle) + 0.2), k === 0 ? 78 : 62);
+    ctx.lineWidth = (k === 0 ? 3.5 : 2.2) * u; ctx.stroke();
+  }
+  noGlow();
+  // Leuchtpunkte an den Enden
+  for (const x of [left, left + span]) {
+    const gg = ctx.createRadialGradient(x, cy, 0, x, cy, 60 * u);
+    gg.addColorStop(0, c1(0.6, 80)); gg.addColorStop(1, c1(0, 60)); ctx.fillStyle = gg; ctx.beginPath(); ctx.arc(x, cy, 60 * u, 0, 7); ctx.fill();
+  }
+}
+
+/* =====================================================================
+   THEME 5 – NOVA  (Ring deluxe: fließender Neon-Ring, gespiegeltes Spektrum,
+   Partikelfeld, HUD-Skala, Schockwellen, Plasma-Kern, Denk-Kometen)
+   ===================================================================== */
+const NB = 64, nova = { bars: new Float32Array(NB), parts: null, waves: [], lastLvl: 0, lastSpawn: -9 };
+function novaInit() {
+  nova.parts = Array.from({ length: 190 }, () => ({ a: Math.random() * 6.283, r: Math.random(), s: 0.3 + Math.random() * 0.7, z: Math.random() }));
+}
+function mirrorIdx(u01) { const m = u01 < 0.5 ? u01 * 2 : (1 - u01) * 2; return m; }
+function barAt(m) { const f = m * (NB - 1), i = Math.floor(f), k = f - i; return nova.bars[i] * (1 - k) + nova.bars[Math.min(NB - 1, i + 1)] * k; }
+function drawNova() {
+  if (!nova.parts) novaInit();
+  const R0 = Math.min(W, H) * 0.19, act = w.listening + w.speaking, th = w.thinking, dt = dtG;
+  ctx.globalCompositeOperation = 'lighter';
+
+  // Balken glätten (schneller Anstieg, langsamer Abfall)
+  for (let i = 0; i < NB; i++) {
+    const m = i / (NB - 1);
+    const n = 0.5 + 0.5 * Math.sin(i * 0.55 + t * 3.4) * Math.cos(i * 0.21 - t * 2.3);
+    const env = 0.4 + 0.6 * Math.abs(Math.sin(m * Math.PI * 2.2 + t * 0.7));
+    const tgt = (act * lvl * n * env * 1.25 + 0.03 + 0.02 * Math.sin(t * 2 + i)) * (1 - 0.88 * th);
+    nova.bars[i] += (tgt - nova.bars[i]) * (tgt > nova.bars[i] ? 0.5 : 0.1);
+  }
+
+  // Hintergrund-Bloom
+  let g = ctx.createRadialGradient(cx, cy, R0 * 0.2, cx, cy, R0 * 3);
+  g.addColorStop(0, c1(0.28 + 0.3 * lvl, 50)); g.addColorStop(0.45, c2(0.09 + 0.06 * lvl, 45)); g.addColorStop(1, c2(0, 40));
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+  // Partikelfeld: hören = nach innen, sprechen = nach außen, denken = Wirbel
+  for (const p of nova.parts) {
+    p.r += (w.speaking * 0.14 - w.listening * 0.12) * p.s * dt;
+    if (p.r > 1) p.r -= 1; if (p.r < 0) p.r += 1;
+    p.a += dt * (0.04 + th * 1.6 * p.s + 0.1 * lvl * p.s);
+    const rad = R0 * (1.15 + p.r * 1.65), fade = Math.sin(p.r * Math.PI);
+    const x = cx + Math.cos(p.a) * rad, y = cy + Math.sin(p.a) * rad;
+    ctx.fillStyle = hsl(h1 + p.z * (h2 - h1), (0.12 + 0.55 * p.z) * fade * (0.5 + 0.5 * (1 - w.idle) + 0.3 * lvl), 72);
+    ctx.beginPath(); ctx.arc(x, y, (0.9 + p.z * 2.2) * u * (1 + th * 0.4), 0, 7); ctx.fill();
+  }
+
+  // HUD-Skala mit wanderndem Scanner
+  const TK = 120, rot = -t * 0.05, scan = (t * (0.35 + 1.2 * th)) % (Math.PI * 2);
+  for (let i = 0; i < TK; i++) {
+    const a = i / TK * Math.PI * 2 + rot, long = i % 10 === 0;
+    let d = Math.abs(((a - scan) % (Math.PI * 2) + Math.PI * 3) % (Math.PI * 2) - Math.PI);
+    const hot = Math.exp(-d * d * 3) * (0.25 + 0.75 * (1 - w.idle));
+    const r0 = R0 * 2.42, r1 = r0 + (long ? 16 : 8) * u;
+    ctx.strokeStyle = c1(0.12 + 0.6 * hot, 70); ctx.lineWidth = (long ? 2 : 1.2) * u;
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); ctx.stroke();
+  }
+  ctx.setLineDash([3 * u, 9 * u]); ctx.lineDashOffset = -t * 14 * u;
+  ctx.strokeStyle = c2(0.22, 70); ctx.lineWidth = 1.2 * u;
+  ctx.beginPath(); ctx.arc(cx, cy, R0 * 2.22, 0, 7); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Schockwellen
+  if (act > 0.4 && ((lvl > 0.55 && nova.lastLvl <= 0.55) || t - nova.lastSpawn > 1.5) && t - nova.lastSpawn > 0.35) { nova.waves.push({ p: 0, dir: w.speaking > w.listening ? 1 : -1 }); nova.lastSpawn = t; }
+  nova.lastLvl = lvl;
+  nova.waves = nova.waves.filter(s => (s.p += dt * 0.7) < 1);
+  for (const s of nova.waves) {
+    const r = s.dir > 0 ? R0 * (1 + 1.5 * s.p) : R0 * (2.5 - 1.5 * s.p), a = (1 - s.p) * 0.7;
+    glow(c1(1, 62), 30); ctx.strokeStyle = c1(a, 75); ctx.lineWidth = (1.5 + 4 * (1 - s.p)) * u;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
+  }
+  noGlow();
+
+  // Gespiegelte Spektrum-Balken (außen lang, innen kurz)
+  const NBAR = 128, base = R0 * 1.04;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < NBAR; i++) {
+    const u01 = i / NBAR, m = mirrorIdx(u01), b = barAt(m);
+    const a = u01 * Math.PI * 2 - Math.PI / 2 + Math.sin(t * 0.2) * 0.05 * th + t * 0.12 * th;
+    const len = b * R0 * 0.95 + 3 * u, hue = h1 + m * (h2 - h1);
+    ctx.strokeStyle = hsl(hue, 0.95, 64); ctx.lineWidth = Math.max(2, Math.PI * 2 * R0 / NBAR * 0.4);
+    glow(hsl(hue, 1, 60), 14);
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * base, cy + Math.sin(a) * base); ctx.lineTo(cx + Math.cos(a) * (base + len), cy + Math.sin(a) * (base + len)); ctx.stroke();
+    ctx.strokeStyle = hsl(hue, 0.5, 62); ctx.lineWidth = Math.max(1.5, Math.PI * 2 * R0 / NBAR * 0.3);
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * (base - 5 * u), cy + Math.sin(a) * (base - 5 * u)); ctx.lineTo(cx + Math.cos(a) * (base - 5 * u - len * 0.35), cy + Math.sin(a) * (base - 5 * u - len * 0.35)); ctx.stroke();
+  }
+  ctx.lineCap = 'butt'; noGlow();
+
+  // Fließender Neon-Ring (Radius folgt dem Spektrum), drei Lagen
+  const NP = 220, rings = [[1.0, 0, 3.2, 0.95, 78], [0.935, 1, 1.6, 0.55, 70], [1.0, 2, 14, 0.1, 60]];
+  for (const [sc, which, lw, al, L] of rings) {
+    ctx.beginPath();
+    for (let i = 0; i <= NP; i++) {
+      const u01 = i / NP, b = barAt(mirrorIdx(u01)), a = u01 * Math.PI * 2 - Math.PI / 2;
+      const rad = R0 * sc * (1 + b * 0.28 + 0.012 * Math.sin(a * 6 + t * 2.2) * (1 + th * 3) + 0.018 * Math.sin(t * 1.5));
+      const x = cx + Math.cos(a) * rad, y = cy + Math.sin(a) * rad;
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.closePath();
+    if (which === 0) { glow(c1(1, 62), 44 + 30 * lvl); ctx.strokeStyle = c1(al, L); }
+    else if (which === 1) { glow(c2(1, 60), 22); ctx.strokeStyle = c2(al, L); }
+    else { ctx.strokeStyle = c1(al + 0.1 * lvl, L); }
+    ctx.lineWidth = lw * u; ctx.stroke(); noGlow();
+  }
+
+  // Denk-Kometen
+  if (th > 0.01) {
+    for (let i = 0; i < 3; i++) {
+      const rr_ = R0 * (1.5 + i * 0.28), dir = i % 2 ? -1 : 1, head = t * (1.5 + i * 0.55) * dir + i * 2.1;
+      for (let k = 0; k < 22; k++) {
+        const a0 = head - dir * k * 0.045, s = 1 - k / 22;
+        ctx.strokeStyle = c1(0.9 * s * th, 78, i * 22); ctx.lineWidth = (5 - i * 0.7) * u * (0.4 + 0.6 * s);
+        if (k === 0) glow(c1(1, 65), 30); else noGlow();
+        ctx.beginPath(); ctx.arc(cx, cy, rr_, a0 - dir * 0.05, a0); ctx.stroke();
+      }
+      glow(c2(1, 70), 36); ctx.fillStyle = c2(th, 90);
+      ctx.beginPath(); ctx.arc(cx + Math.cos(head) * rr_, cy + Math.sin(head) * rr_, 5 * u, 0, 7); ctx.fill(); noGlow();
+    }
+  }
+
+  // Plasma-Kern mit rotierenden Strahlen und Hexagon
+  const cr = R0 * 0.5 * (1 + 0.12 * lvl * act + 0.04 * Math.sin(t * 2) + 0.05 * th * Math.sin(t * 6));
+  let cg = ctx.createRadialGradient(cx, cy, 0, cx, cy, cr * 1.6);
+  cg.addColorStop(0, c1(0.9, 88)); cg.addColorStop(0.3, c1(0.55 + 0.3 * lvl, 60)); cg.addColorStop(1, c2(0, 45));
+  ctx.fillStyle = cg; ctx.beginPath(); ctx.arc(cx, cy, cr * 1.6, 0, 7); ctx.fill();
+  const spin = t * (0.3 + 2.2 * th + 0.6 * w.speaking);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 14; i++) {
+    const a = spin * (i % 2 ? -0.6 : 1) + i / 14 * Math.PI * 2, ln = cr * (0.9 + 0.5 * Math.sin(t * 2 + i * 1.7) + 0.9 * lvl * act);
+    ctx.strokeStyle = c1(0.18 + 0.3 * (th + lvl * act), 85, (i % 3) * 14); ctx.lineWidth = 1.6 * u;
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * cr * 0.3, cy + Math.sin(a) * cr * 0.3); ctx.lineTo(cx + Math.cos(a) * ln, cy + Math.sin(a) * ln); ctx.stroke();
+  }
+  ctx.lineCap = 'butt';
+  glow(c2(1, 65), 18); ctx.strokeStyle = c2(0.7, 78); ctx.lineWidth = 1.8 * u; ctx.beginPath();
+  for (let i = 0; i <= 6; i++) { const a = -spin * 0.5 + i / 6 * Math.PI * 2, x = cx + Math.cos(a) * cr * 0.78, y = cy + Math.sin(a) * cr * 0.78; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+  ctx.stroke(); noGlow();
+}
+
+/* ---------- Hauptschleife ---------- */
+let last = performance.now(), autoT = 0;
+const AUTO_SEQ = [['idle', 2.2], ['listening', 4.5], ['thinking', 3.2], ['speaking', 5.5]];
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; t += dt; dtG = dt;
+  if (auto) {
+    autoT += dt; let acc = 0, cur = 'idle';
+    const total = AUTO_SEQ.reduce((a, b) => a + b[1], 0), m = autoT % total;
+    for (const [s, d] of AUTO_SEQ) { acc += d; if (m < acc) { cur = s; break; } }
+    if (cur !== state) setState(cur);
+  }
+  // Gewichte & Farbe glätten
+  let th1 = 0, th2 = 0;
+  for (const k of ORDER) { w[k] += ((k === state ? 1 : 0) - w[k]) * Math.min(1, dt * 4.5); th1 += w[k] * STATES[k].h1; th2 += w[k] * STATES[k].h2; }
+  const tot = ORDER.reduce((a, k) => a + w[k], 0) || 1; th1 /= tot; th2 /= tot;
+  h1 += (th1 - h1) * Math.min(1, dt * 6); h2 += (th2 - h2) * Math.min(1, dt * 6);
+  // Pegel: echtes Signal bevorzugen
+  let target = synthLevel(t);
+  if (extLevel !== null && now - extLevelAt < 400) target = extLevel;
+  else if (qs.get('mic') === '1' && state === 'listening') target = Math.max(0.05, micLevel);
+  lvl += (target - lvl) * Math.min(1, dt * (target > lvl ? 18 : 7));
+  // Label + Farbe
+  const S = STATES[state];
+  if (labelEl.textContent !== S.label) labelEl.textContent = S.label;
+  document.documentElement.style.setProperty('--glow', S.glow);
+  // Zeichnen
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; noGlow();
+  const bgc = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * 0.7);
+  bgc.addColorStop(0, '#0a0f20'); bgc.addColorStop(1, '#03050a');
+  ctx.fillStyle = bgc; ctx.fillRect(0, 0, W, H);
+  ({ orb: drawOrb, edge: drawEdge, ring: drawRing, wave: drawWave, nova: drawNova })[theme]();
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; noGlow();
+  requestAnimationFrame(frame);
+}
+refreshUI(); requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

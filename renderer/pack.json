@@ -1,0 +1,31 @@
+{
+  "place": "above",
+  "over": "rainbow",
+  "shade": 0.6,
+  "phases": {
+    "listening": {
+      "frames": ["listen_0", "listen_1", "listen_2", "listen_3", "listen_4", "listen_5",
+                 "listen_6", "listen_7", "listen_8", "listen_9", "listen_10", "listen_11"],
+      "fps": 8
+    },
+    "thinking": {
+      "frames": ["think_0", "think_1", "think_2", "think_3", "think_4", "think_5",
+                 "think_6", "think_7", "think_8", "think_9", "think_10", "think_11"],
+      "fps": 12
+    },
+    "replying": {
+      "frames": ["reply_0", "reply_1", "reply_2", "reply_3", "reply_4", "reply_5", "reply_6", "reply_7"],
+      "fps": 10,
+      "loud": ["loud_0", "loud_1", "loud_2", "loud_3", "loud_4"]
+    },
+    "done": {
+      "frames": ["done_0", "done_1", "done_2", "done_3"],
+      "fps": 8,
+      "once": true
+    },
+    "failed": {
+      "frames": ["failed_0", "failed_1"],
+      "fps": 2
+    }
+  }
+}

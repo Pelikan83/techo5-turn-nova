@@ -1,0 +1,5 @@
+techo5-turn-nova
+techo5-turn-nova-arm
+techo5-turn-nova-arm64
+*.log
+fake-device/
