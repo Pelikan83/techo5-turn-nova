@@ -1,0 +1,36 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - name: Build for TECHO5 (linux/arm, ARMv7, static)
+        env: {CGO_ENABLED: "0", GOOS: linux, GOARCH: arm, GOARM: "7"}
+        run: go build -trimpath -ldflags "-s -w" -o techo5-turn-nova-arm .
+      - name: Build for TECHO5 (linux/arm64, static)
+        env: {CGO_ENABLED: "0", GOOS: linux, GOARCH: arm64}
+        run: go build -trimpath -ldflags "-s -w" -o techo5-turn-nova-arm64 .
+      - name: Checksums
+        run: |
+          sha256sum techo5-turn-nova-arm techo5-turn-nova-arm64 addon.json > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" --notes "Nova ring for TECHO5 $tag"
+          gh release upload "$tag" --clobber techo5-turn-nova-arm techo5-turn-nova-arm64 addon.json SHA256SUMS
